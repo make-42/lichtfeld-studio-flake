@@ -1,0 +1,59 @@
+name: Update
+
+on:
+  schedule:
+    - cron: "17 5 * * *" # daily: new releases
+    - cron: "47 5 1 * *" # monthly: also move the nixpkgs pin
+  workflow_dispatch:
+    inputs:
+      bump_nixpkgs:
+        description: Move the nixpkgs pin even without a new release
+        type: boolean
+        default: false
+      build:
+        description: Build even if nothing changed
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency: update
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: cachix/install-nix-action@v32
+        with:
+          extra_nix_config: |
+            accept-flake-config = true
+            extra-substituters = https://cache.nixos-cuda.org
+            extra-trusted-public-keys = cache.nixos-cuda.org:74DUi4Ye579gUqzH4ziL9IyiJBlDpMRn9MBN8oNan9M=
+
+      - name: Update
+        id: update
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BUMP_NIXPKGS: ${{ (inputs.bump_nixpkgs || github.event.schedule == '47 5 1 * *') && '1' || '' }}
+        run: |
+          scripts/update.sh
+          if ! git diff --quiet; then echo "changed=true" >> "$GITHUB_OUTPUT"; fi
+
+      # Nothing is committed unless it builds. Three compiles at a time fit in
+      # the runner's memory; more risks running out.
+      - name: Build
+        if: steps.update.outputs.changed == 'true' || inputs.build
+        run: nix build -L .# --cores 3
+
+      - name: Commit
+        if: steps.update.outputs.changed == 'true'
+        run: |
+          version=$(grep -oP '^  version = "\K[^"]+' package.nix)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -am "Update: LichtFeld Studio $version"
+          git push
